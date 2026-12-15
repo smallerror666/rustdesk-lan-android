@@ -66,10 +66,12 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             clang cmake curl gcc g++ git \
+            gcc-multilib g++-multilib \
             libclang-dev llvm-dev libc6-dev libunwind-dev \
             libgtk-3-dev libayatana-appindicator3-dev \
             libasound2-dev libpulse-dev libva-dev \
             libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxfixes-dev \
+            libxdo-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             nasm ninja-build pkg-config tree wget unzip zip file python3 \
             openjdk-17-jdk-headless
@@ -167,7 +169,14 @@ jobs:
 
       - name: Build Rust library (aarch64-linux-android)
         working-directory: rd
-        run: ./flutter/ndk_arm64.sh
+        run: |
+          # hwcodec's bindgen (0.59) parses C headers with libclang; point it at
+          # the NDK sysroot so it does not fall back to host glibc headers
+          # (host run without --sysroot fails with bits/libc-header-start.h).
+          NDK_SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          export BINDGEN_EXTRA_CLANG_ARGS="--target=aarch64-linux-android --sysroot=$NDK_SYSROOT -I$NDK_SYSROOT/usr/include -I$NDK_SYSROOT/usr/include/aarch64-linux-android"
+          echo "BINDGEN_EXTRA_CLANG_ARGS=$BINDGEN_EXTRA_CLANG_ARGS"
+          ./flutter/ndk_arm64.sh
 
       - name: Assemble JNI libs
         working-directory: rd
