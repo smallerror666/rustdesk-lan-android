@@ -1,0 +1,221 @@
+name: Build LAN-direct APK
+
+# Builds a self-compiled RustDesk 1.5.5 Android client (arm64-v8a) whose
+# LAN-discovery card connects straight to "<discovered ip>:21118" instead of
+# going through the rendezvous server by 9-digit ID.
+#
+# Trigger: push to main, or Actions -> "Build LAN-direct APK" -> Run workflow.
+# Output:  GitHub Release "v1.5.5-lan-direct" + workflow artifact.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - README.md
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-lan-apk
+  cancel-in-progress: false
+
+env:
+  RD_VERSION: "1.5.5"
+  RUST_VERSION: "1.75.0"
+  CARGO_NDK_VERSION: "3.1.2"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  ANDROID_FLUTTER_VERSION: "3.24.5"
+  BRIDGE_FLUTTER_VERSION: "3.22.3"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  RELEASE_TAG: "v1.5.5-lan-direct"
+  APK_NAME: "rustdesk-1.5.5-arm64-lan-direct.apk"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+
+      - name: Checkout build recipe
+        uses: actions/checkout@v4
+
+      - name: Clone RustDesk 1.5.5 and apply LAN-direct patch
+        run: |
+          git clone --depth 1 --branch "$RD_VERSION" --recurse-submodules \
+            https://github.com/rustdesk/rustdesk.git rd
+          cd rd
+          git apply --check "$GITHUB_WORKSPACE/lan-direct-connect.patch"
+          git apply "$GITHUB_WORKSPACE/lan-direct-connect.patch"
+          git --no-pager diff --stat
+
+      - name: Install apt dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            clang cmake curl gcc g++ git \
+            libclang-dev llvm-dev libc6-dev libunwind-dev \
+            libgtk-3-dev libayatana-appindicator3-dev \
+            libasound2-dev libpulse-dev libva-dev \
+            libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxfixes-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            nasm ninja-build pkg-config tree wget unzip zip file python3 \
+            openjdk-17-jdk-headless
+
+      - name: Setup Android SDK packages
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMGR" ]; then
+            curl -fL --retry 3 -o /tmp/cmdline-tools.zip \
+              https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            rm -rf /tmp/ct && unzip -q /tmp/cmdline-tools.zip -d /tmp/ct
+            mkdir -p "$SDK/cmdline-tools"
+            mv /tmp/ct/cmdline-tools "$SDK/cmdline-tools/latest"
+          fi
+          yes | "$SDKMGR" --sdk_root="$SDK" --licenses >/dev/null || true
+          "$SDKMGR" --sdk_root="$SDK" \
+            "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Install NDK r28c
+        run: |
+          curl -fL --retry 3 -o /tmp/ndk.zip \
+            https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
+          rm -rf "$HOME/android-ndk-r28c"
+          unzip -q /tmp/ndk.zip -d "$HOME"
+          echo "ANDROID_NDK_HOME=$HOME/android-ndk-r28c" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$HOME/android-ndk-r28c" >> "$GITHUB_ENV"
+          ls "$HOME/android-ndk-r28c/toolchains" >/dev/null
+
+      - name: Install Rust 1.75 + cargo-ndk
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt
+          rustup default "$RUST_VERSION"
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install Flutter 3.24.5 (APK build)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.24.5"
+          cache: false
+
+      - name: Patch Flutter 3.24.5
+        run: |
+          FLUTTER_ROOT="$(dirname "$(dirname "$(which flutter)")")"
+          cd "$FLUTTER_ROOT"
+          git apply "$GITHUB_WORKSPACE/rd/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+
+      - name: Get Flutter packages (3.24.5, lockfile enforced)
+        working-directory: rd/flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Flutter 3.22.3 (bridge codegen only)
+        run: |
+          git clone --depth 1 --branch "$BRIDGE_FLUTTER_VERSION" \
+            https://github.com/flutter/flutter.git "$HOME/flutter-3.22.3"
+          "$HOME/flutter-3.22.3/bin/flutter" --version
+
+      - name: Generate flutter-rust-bridge files
+        working-directory: rd
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo install cargo-expand --version "$CARGO_EXPAND_VERSION" --locked
+          cargo install flutter_rust_bridge_codegen \
+            --version "$FLUTTER_RUST_BRIDGE_VERSION" --features uuid --locked
+          # Same steps as .github/workflows/bridge.yml (Flutter 3.22.3 matrix entry)
+          sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          (cd flutter && PATH="$HOME/flutter-3.22.3/bin:$PATH" flutter pub get --enforce-lockfile)
+          PATH="$HOME/flutter-3.22.3/bin:$PATH" "$HOME/.cargo/bin/flutter_rust_bridge_codegen" \
+            --rust-input ./src/flutter_ffi.rs \
+            --dart-output ./flutter/lib/generated_bridge.dart \
+            --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+          # Restore pubspec so the Flutter 3.24.5 APK build matches CI's state
+          git checkout -- flutter/pubspec.yaml flutter/pubspec.lock
+          ls -l src/bridge_generated.rs src/bridge_generated.io.rs \
+                flutter/lib/generated_bridge.dart flutter/lib/generated_bridge.freezed.dart
+
+      - name: Setup vcpkg
+        run: |
+          git clone https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
+          cd "$HOME/vcpkg"
+          git checkout "$VCPKG_COMMIT_ID"
+          ./bootstrap-vcpkg.sh -disableMetrics
+          echo "VCPKG_ROOT=$HOME/vcpkg" >> "$GITHUB_ENV"
+
+      - name: Build vcpkg dependencies (arm64-v8a)
+        working-directory: rd
+        run: ./flutter/build_android_deps.sh arm64-v8a
+
+      - name: Build Rust library (aarch64-linux-android)
+        working-directory: rd
+        run: ./flutter/ndk_arm64.sh
+
+      - name: Assemble JNI libs
+        working-directory: rd
+        run: |
+          JNI=flutter/android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$JNI"
+          cp target/aarch64-linux-android/release/liblibrustdesk.so "$JNI/librustdesk.so"
+          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$JNI/"
+          ls -l "$JNI"
+
+      - name: Build APK (release build, debug signing)
+        working-directory: rd/flutter
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+        run: |
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" android/gradle.properties
+          sed -i "s/signingConfigs.release/signingConfigs.debug/g" android/app/build.gradle
+          flutter build apk --release --target-platform android-arm64 --split-per-abi
+
+      - name: Collect APK
+        run: |
+          cp rd/flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$APK_NAME"
+          ls -lh "$APK_NAME"
+          sha256sum "$APK_NAME" | tee "$APK_NAME.sha256"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdesk-1.5.5-arm64-lan-direct-apk
+          path: |
+            rustdesk-1.5.5-arm64-lan-direct.apk
+            rustdesk-1.5.5-arm64-lan-direct.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.5.5-lan-direct
+          name: RustDesk 1.5.5 LAN-direct (arm64-v8a)
+          body: |
+            Self-built RustDesk 1.5.5 Android client (arm64-v8a).
+
+            - Tapping this PC's card in the LAN discovery list connects directly to `<ip>:21118` (no rendezvous server, no relay, no public network).
+            - Signed with the Android debug key, so uninstall the official RustDesk first.
+            - PC side: `direct-server = Y`, `allow-only-conn-window-open = N`, firewall allows TCP 21118.
+          files: |
+            rustdesk-1.5.5-arm64-lan-direct.apk
+            rustdesk-1.5.5-arm64-lan-direct.apk.sha256
+          fail_on_unmatched_files: true

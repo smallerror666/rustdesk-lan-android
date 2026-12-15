@@ -1,0 +1,109 @@
+diff --git a/flutter/lib/common/widgets/peer_card.dart b/flutter/lib/common/widgets/peer_card.dart
+index c1e9883..5985971 100644
+--- a/flutter/lib/common/widgets/peer_card.dart
++++ b/flutter/lib/common/widgets/peer_card.dart
+@@ -1605,7 +1605,14 @@ void connectInPeerTab(BuildContext context, Peer peer, PeerTabIndex tab,
+       }
+     }
+   }
+-  connect(context, peer.id,
++  // LAN direct connect: a peer discovered on the local network is reached by
++  // "<discovered ip>:21118" (same as typing the IP manually), not by its ID,
++  // because the ID path always goes through the rendezvous/relay server.
++  var targetId = peer.id;
++  if (tab == PeerTabIndex.lan && peer.lanIp.isNotEmpty) {
++    targetId = '${peer.lanIp}:21118';
++  }
++  connect(context, targetId,
+       loginMethod: loginMethod,
+       password: password,
+       isSharedPassword: isSharedPassword,
+diff --git a/flutter/lib/models/peer_model.dart b/flutter/lib/models/peer_model.dart
+index 3171b37..25c7f3c 100644
+--- a/flutter/lib/models/peer_model.dart
++++ b/flutter/lib/models/peer_model.dart
+@@ -22,6 +22,8 @@ class Peer {
+   String device_group_name;
+   String note;
+   bool? sameServer;
++  // IPv4 address reported by LAN discovery (only set for discovered LAN peers).
++  String lanIp;
+ 
+   String getId() {
+     if (alias != '') {
+@@ -45,7 +47,8 @@ class Peer {
+         loginName = json['loginName'] ?? '',
+         device_group_name = json['device_group_name'] ?? '',
+         note = json['note'] is String ? json['note'] : '',
+-        sameServer = json['same_server'];
++        sameServer = json['same_server'],
++        lanIp = json['ip'] ?? '';
+ 
+   Map<String, dynamic> toJson() {
+     return <String, dynamic>{
+@@ -64,6 +67,7 @@ class Peer {
+       'device_group_name': device_group_name,
+       'note': note,
+       'same_server': sameServer,
++      'ip': lanIp,
+     };
+   }
+ 
+@@ -109,6 +113,7 @@ class Peer {
+     required this.device_group_name,
+     required this.note,
+     this.sameServer,
++    this.lanIp = '',
+   });
+ 
+   Peer.loading()
+@@ -142,7 +147,8 @@ class Peer {
+         rdpUsername == other.rdpUsername &&
+         device_group_name == other.device_group_name &&
+         loginName == other.loginName &&
+-        note == other.note;
++        note == other.note &&
++        lanIp == other.lanIp;
+   }
+ 
+   factory Peer.copy(Peer other) {
+@@ -161,7 +167,8 @@ class Peer {
+         loginName: other.loginName,
+         device_group_name: other.device_group_name,
+         note: other.note,
+-        sameServer: other.sameServer);
++        sameServer: other.sameServer,
++        lanIp: other.lanIp);
+     peer.online = other.online;
+     return peer;
+   }
+diff --git a/src/ui_interface.rs b/src/ui_interface.rs
+index 4f3a5ef..9fb98ba 100644
+--- a/src/ui_interface.rs
++++ b/src/ui_interface.rs
+@@ -869,11 +869,25 @@ pub fn get_lan_peers() -> Vec<HashMap<&'static str, String>> {
+         .peers
+         .iter()
+         .map(|peer| {
++            // LAN direct connect: expose the IPv4 address that answered the discovery
++            // broadcast so the Flutter UI can connect to "<ip>:21118" instead of the ID.
++            let ip = peer
++                .ip_mac
++                .keys()
++                .filter(|ip| {
++                    ip.parse::<std::net::Ipv4Addr>()
++                        .map(|addr| !addr.is_loopback() && !addr.is_link_local())
++                        .unwrap_or(false)
++                })
++                .min()
++                .cloned()
++                .unwrap_or_default();
+             HashMap::<&str, String>::from_iter([
+                 ("id", peer.id.clone()),
+                 ("username", peer.username.clone()),
+                 ("hostname", peer.hostname.clone()),
+                 ("platform", peer.platform.clone()),
++                ("ip", ip),
+             ])
+         })
+         .collect()
