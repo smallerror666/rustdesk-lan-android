@@ -55,9 +55,9 @@ docs/
 
 ### 关于签名与手机上的“高风险”提示
 
-- APK 是 **release 构建**（Flutter `--release`，不是可调试包），但用的是 Android **debug 签名证书**（与 RustDesk 官方 CI 一致）。因此不能覆盖安装官方 RustDesk：**先卸载官方版再装**；每次云端重编签名都会变，重装前也要先卸载旧版。
-- 手机上出现的“高风险”是 ColorOS 对 **非应用商店来源（侧载）+ 自签名/调试证书** APK 的常规安全提示，不代表检测到病毒或改了功能；选“继续安装 / 了解风险并安装”即可，不影响使用。
-- 想只去掉“debug 签名”这一项、并让后续重编能覆盖安装：改用固定 release keystore 签名，见 [`docs/release-signing.md`](./docs/release-signing.md)。侧载本身带来的提示仍可能保留（除非上架应用商店/进入厂商白名单），一般没必要为它重编。
+- APK 是 **release 构建**（Flutter `--release`，Manifest 与官方 1.5.5 逐字节一致，没有 `debuggable`），但用的是 Android **debug 签名证书**（`CN=Android Debug`，签名方案 v1+v2）。官方 1.5.5 则用 RustDesk 自己的 release 证书签名（`CN=zhou huabing, O=carriez`，v1+v2+v3）。因此不能覆盖安装官方 RustDesk：**先卸载官方版再装**；每次云端重编会生成新的 debug 证书，重装前也要先卸载旧版。
+- 对比官方 APK 与自编译 APK 的实测结果：`AndroidManifest.xml`、`resources.arsc`、`libflutter.so` 完全相同，权限、组件、SDK 版本没有任何差异；差别只有签名证书（及 v3）、打补丁后的 `libapp.so`/`librustdesk.so`、以及未 strip 的 `libc++_shared.so`。所以“高风险”不是功能或权限变化引起的，而是 ColorOS 安装器的云端校验（包名分类 + 签名/样本信誉，公开抓包显示安装时会向 `classify-app-cn.allawntech.com` 查包名、向 `virusinfo-cloudscan-cn.heytapmobi.com` 上传 APK 特征）把“官方包名 + 非官方 debug 签名 + 首次出现的新样本”识别成了可疑的重打包/仿冒应用；官方包因包名和签名都与已发布版本一致而不触发（仍可能出现“未经安全审核 / 未备案”等较轻提示）。
+- 改用固定 release keystore 可以去掉最显眼的 debug 签名、启用 v3、让后续重编可覆盖安装，通常会降低或消除“高风险”，但**不保证**完全消失：新证书在 OPPO 云端仍没有官方 RustDesk 的信誉，包名却相同，仍可能被当作“签名不一致的未知样本”深度扫描（F-Droid 分发的 RustDesk 1.4.4 也被 OPPO 手机管家报过 `FileRepPup [PUP]`，见 rustdesk#13810）。做法与实测数据见 [`docs/release-signing.md`](./docs/release-signing.md)。
 
 ## 常见失败点
 
