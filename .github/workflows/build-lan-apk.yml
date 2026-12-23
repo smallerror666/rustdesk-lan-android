@@ -13,6 +13,10 @@ on:
     branches: [main]
     paths-ignore:
       - README.md
+      - docs/**
+      - .gitignore
+      - .gitattributes
+      - out/**
 
 permissions:
   contents: write

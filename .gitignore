@@ -1,0 +1,4 @@
+out/
+*.keystore
+*.jks
+key.properties
